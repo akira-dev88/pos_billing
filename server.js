@@ -7,6 +7,7 @@ const productRoutes = require('./src/routes/productRoutes');
 const saleRoutes = require('./src/routes/saleRoutes');
 const customerRoutes = require('./src/routes/customerRoutes');
 const db = require('./src/config/database');
+const biRoutes = require('./src/routes/biRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -21,6 +22,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/sales', saleRoutes);
 app.use('/api/customers', customerRoutes);
+app.use('/api/bi', biRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
