@@ -5,7 +5,7 @@ class BIService {
     // Real-time Dashboard Metrics
     async getRealTimeMetrics() {
         const today = DateTime.now().toISODate();
-        
+
         const metrics = await db.getAsync(`
             SELECT 
                 COUNT(DISTINCT s.id) as todays_transactions,
@@ -21,7 +21,7 @@ class BIService {
             FROM sales s
             WHERE DATE(s.created_at) = DATE(?)
         `, [today]);
-        
+
         // Get real-time sales by hour
         const hourlySales = await db.allAsync(`
             SELECT 
@@ -33,7 +33,7 @@ class BIService {
             GROUP BY hour
             ORDER BY hour
         `, [today]);
-        
+
         // Get top selling products today
         const topProducts = await db.allAsync(`
             SELECT 
@@ -49,7 +49,7 @@ class BIService {
             ORDER BY quantity_sold DESC
             LIMIT 5
         `, [today]);
-        
+
         return {
             ...metrics,
             hourly_sales: hourlySales,
@@ -61,10 +61,10 @@ class BIService {
     // Predictive Analytics
     async getSalesForecast(days = 7) {
         const forecast = [];
-        
+
         for (let i = 1; i <= days; i++) {
             const forecastDate = DateTime.now().plus({ days: i }).toISODate();
-            
+
             // Simple moving average forecast
             const historicalData = await db.allAsync(`
                 SELECT 
@@ -75,16 +75,16 @@ class BIService {
                 GROUP BY DATE(created_at)
                 ORDER BY sale_date
             `);
-            
+
             // Calculate moving average (last 7 days)
             const last7Days = historicalData.slice(-7);
-            const avgRevenue = last7Days.reduce((sum, day) => sum + day.daily_revenue, 0) / 
-                              (last7Days.length || 1);
-            
+            const avgRevenue = last7Days.reduce((sum, day) => sum + day.daily_revenue, 0) /
+                (last7Days.length || 1);
+
             // Add seasonal factor (weekend effect)
             const dayOfWeek = DateTime.fromISO(forecastDate).weekday;
             const seasonalFactor = (dayOfWeek === 6 || dayOfWeek === 7) ? 1.3 : 1.0; // 30% more on weekends
-            
+
             forecast.push({
                 date: forecastDate,
                 predicted_revenue: Math.round(avgRevenue * seasonalFactor * 100) / 100,
@@ -92,60 +92,84 @@ class BIService {
                 day_of_week: DateTime.fromISO(forecastDate).toFormat('EEEE')
             });
         }
-        
+
         return forecast;
     }
 
     // Customer Segmentation & Insights
     async getCustomerSegments() {
-        // Update customer insights
-        await this.updateCustomerInsights();
-        
-        const segments = await db.allAsync(`
-            SELECT 
-                customer_segment,
-                COUNT(*) as customer_count,
-                AVG(total_spent) as avg_spent,
-                SUM(total_spent) as total_value,
-                AVG(churn_risk) as avg_churn_risk
-            FROM customer_insights
-            GROUP BY customer_segment
-        `);
-        
-        // Get detailed customer analytics
-        const analytics = await db.allAsync(`
-            SELECT 
-                c.id,
-                c.name,
-                c.phone,
-                c.email,
-                ci.total_purchases,
-                ci.total_spent,
-                ci.average_purchase_value,
-                ci.last_purchase_date,
-                ci.customer_segment,
-                ci.churn_risk,
-                ci.predicted_ltv,
-                julianday('now') - julianday(ci.last_purchase_date) as days_since_last_purchase
-            FROM customer_insights ci
-            JOIN customers c ON ci.customer_id = c.id
-            ORDER BY ci.total_spent DESC
-            LIMIT 50
-        `);
-        
-        return {
-            segments,
-            top_customers: analytics.filter(c => c.customer_segment === 'VIP'),
-            at_risk_customers: analytics.filter(c => c.churn_risk > 70),
-            new_customers: analytics.filter(c => 
-                DateTime.fromISO(c.last_purchase_date) > DateTime.now().minus({ days: 30 })
-            )
-        };
+        try {
+            // Check if table exists first
+            const tableExists = await db.getAsync(`
+                SELECT name FROM sqlite_master 
+                WHERE type='table' AND name='customer_insights'
+            `);
+
+            if (!tableExists) {
+                console.log('⚠️  customer_insights table does not exist yet');
+                return {
+                    segments: [],
+                    top_customers: [],
+                    at_risk_customers: [],
+                    new_customers: []
+                };
+            }
+
+            const segments = await db.allAsync(`
+                SELECT 
+                    customer_segment,
+                    COUNT(*) as customer_count,
+                    AVG(total_spent) as avg_spent,
+                    SUM(total_spent) as total_value,
+                    AVG(churn_risk) as avg_churn_risk
+                FROM customer_insights
+                GROUP BY customer_segment
+            `);
+
+            // Get detailed customer analytics
+            const analytics = await db.allAsync(`
+                SELECT 
+                    c.id,
+                    c.name,
+                    c.phone,
+                    c.email,
+                    COALESCE(ci.total_purchases, 0) as total_purchases,
+                    COALESCE(ci.total_spent, 0) as total_spent,
+                    COALESCE(ci.average_purchase_value, 0) as average_purchase_value,
+                    ci.last_purchase_date,
+                    ci.customer_segment,
+                    COALESCE(ci.churn_risk, 0) as churn_risk,
+                    COALESCE(ci.predicted_ltv, 0) as predicted_ltv,
+                    julianday('now') - julianday(COALESCE(ci.last_purchase_date, 'now')) as days_since_last_purchase
+                FROM customers c
+                LEFT JOIN customer_insights ci ON c.id = ci.customer_id
+                ORDER BY ci.total_spent DESC
+                LIMIT 50
+            `);
+
+            return {
+                segments,
+                top_customers: analytics.filter(c => c.customer_segment === 'VIP'),
+                at_risk_customers: analytics.filter(c => c.churn_risk > 70),
+                new_customers: analytics.filter(c =>
+                    c.last_purchase_date &&
+                    DateTime.fromISO(c.last_purchase_date) > DateTime.now().minus({ days: 30 })
+                )
+            };
+        } catch (error) {
+            console.error('Error in getCustomerSegments:', error);
+            return {
+                segments: [],
+                top_customers: [],
+                at_risk_customers: [],
+                new_customers: []
+            };
+        }
     }
 
     async updateCustomerInsights() {
         await db.runAsync('BEGIN TRANSACTION');
-        
+
         try {
             // Calculate customer metrics
             const customerMetrics = await db.allAsync(`
@@ -168,20 +192,20 @@ class BIService {
                 WHERE s.customer_id IS NOT NULL
                 GROUP BY s.customer_id
             `);
-            
+
             for (const metric of customerMetrics) {
                 if (!metric.customer_id) continue;
-                
+
                 // Calculate days since last purchase
                 const daysSinceLast = DateTime.now().diff(
-                    DateTime.fromISO(metric.last_purchase), 
+                    DateTime.fromISO(metric.last_purchase),
                     'days'
                 ).days;
-                
+
                 // Determine customer segment
                 let segment = 'Regular';
                 let churnRisk = 0;
-                
+
                 if (metric.total_spent > 1000) {
                     segment = 'VIP';
                 } else if (metric.purchase_count > 10) {
@@ -189,7 +213,7 @@ class BIService {
                 } else if (metric.purchase_count === 1) {
                     segment = 'New';
                 }
-                
+
                 // Calculate churn risk
                 if (daysSinceLast > 90) {
                     churnRisk = 90;
@@ -200,12 +224,12 @@ class BIService {
                 } else if (daysSinceLast > 14) {
                     churnRisk = 30;
                 }
-                
+
                 // Calculate predicted LTV (simple model)
-                const avgPurchaseFrequency = metric.purchase_count / 
+                const avgPurchaseFrequency = metric.purchase_count /
                     Math.max(1, (daysSinceLast / 30)); // purchases per month
                 const predictedLtv = avgPurchaseFrequency * 12 * metric.avg_purchase * 3; // 3 year projection
-                
+
                 await db.runAsync(`
                     INSERT OR REPLACE INTO customer_insights (
                         customer_id, total_purchases, total_spent, average_purchase_value,
@@ -225,7 +249,7 @@ class BIService {
                     churnRisk
                 ]);
             }
-            
+
             await db.runAsync('COMMIT');
             console.log('✅ Customer insights updated');
         } catch (error) {
@@ -280,7 +304,7 @@ class BIService {
                 END,
                 days_of_stock_remaining
         `);
-        
+
         // Generate reorder suggestions
         const reorderSuggestions = analysis
             .filter(p => p.stock_status === 'Low Stock' || p.stock_status === 'Reorder Soon')
@@ -293,7 +317,7 @@ class BIService {
                 suggested_order: Math.ceil(p.avg_daily_sold * 30), // Order 30 days worth
                 urgency: p.days_of_stock_remaining < 3 ? 'High' : 'Medium'
             }));
-        
+
         return {
             stock_status_summary: {
                 out_of_stock: analysis.filter(p => p.stock_status === 'Out of Stock').length,
@@ -314,72 +338,89 @@ class BIService {
 
     // Price Optimization Engine
     async optimizePrices() {
-        const products = await db.allAsync(`
-            SELECT 
-                p.id,
-                p.name,
-                p.price as current_price,
-                p.cost_price,
-                COALESCE(SUM(si.quantity), 0) as total_sold,
-                COUNT(DISTINCT s.id) as times_sold,
-                julianday('now') - julianday(MAX(s.created_at)) as days_since_last_sale
-            FROM products p
-            LEFT JOIN sale_items si ON p.id = si.product_id
-            LEFT JOIN sales s ON si.sale_id = s.id
-            WHERE p.is_active = 1
-            GROUP BY p.id
-        `);
-        
-        const suggestions = [];
-        
-        for (const product of products) {
-            let suggestedPrice = product.current_price;
-            let reason = '';
-            let confidence = 0;
-            
-            // Price optimization logic
-            if (product.total_sold === 0 && product.days_since_last_sale > 30) {
-                // No sales in 30+ days - suggest discount
-                suggestedPrice = product.current_price * 0.8; // 20% off
-                reason = 'No recent sales - consider discount to clear stock';
-                confidence = 70;
-            } else if (product.times_sold > 10 && product.days_since_last_sale < 7) {
-                // High demand - can increase price
-                suggestedPrice = product.current_price * 1.1; // 10% increase
-                reason = 'High demand - consider price increase';
-                confidence = 60;
-            } else if (product.cost_price && (product.current_price - product.cost_price) / product.cost_price > 0.5) {
-                // High margin - could reduce price to increase volume
-                suggestedPrice = product.cost_price * 1.3; // 30% margin
-                reason = 'High margin - consider reducing price to increase sales';
-                confidence = 50;
+        try {
+            // Check if table exists
+            const tableExists = await db.getAsync(`
+                SELECT name FROM sqlite_master 
+                WHERE type='table' AND name='price_optimization'
+            `);
+
+            if (!tableExists) {
+                console.log('⚠️  price_optimization table does not exist yet');
+                return [];
             }
-            
-            if (suggestedPrice !== product.current_price) {
-                await db.runAsync(`
-                    INSERT INTO price_optimization 
-                    (product_id, current_price, suggested_price, confidence, reason)
-                    VALUES (?, ?, ?, ?, ?)
-                `, [
-                    product.id,
-                    product.current_price,
-                    Math.round(suggestedPrice * 100) / 100,
-                    confidence,
-                    reason
-                ]);
-                
-                suggestions.push({
-                    product_id: product.id,
-                    product_name: product.name,
-                    current_price: product.current_price,
-                    suggested_price: suggestedPrice,
-                    reason,
-                    confidence
-                });
+
+            const products = await db.allAsync(`
+                SELECT 
+                    p.id,
+                    p.name,
+                    p.price as current_price,
+                    p.cost_price,
+                    COALESCE(SUM(si.quantity), 0) as total_sold,
+                    COUNT(DISTINCT s.id) as times_sold,
+                    julianday('now') - julianday(MAX(s.created_at)) as days_since_last_sale
+                FROM products p
+                LEFT JOIN sale_items si ON p.id = si.product_id
+                LEFT JOIN sales s ON si.sale_id = s.id
+                WHERE p.is_active = 1
+                GROUP BY p.id
+            `);
+
+            const suggestions = [];
+
+            for (const product of products) {
+                let suggestedPrice = product.current_price;
+                let reason = '';
+                let confidence = 0;
+
+                // Price optimization logic
+                if (product.total_sold === 0 && product.days_since_last_sale > 30) {
+                    suggestedPrice = product.current_price * 0.8; // 20% off
+                    reason = 'No recent sales - consider discount to clear stock';
+                    confidence = 70;
+                } else if (product.times_sold > 10 && product.days_since_last_sale < 7) {
+                    suggestedPrice = product.current_price * 1.1; // 10% increase
+                    reason = 'High demand - consider price increase';
+                    confidence = 60;
+                } else if (product.cost_price && (product.current_price - product.cost_price) / product.cost_price > 0.5) {
+                    suggestedPrice = product.cost_price * 1.3; // 30% margin
+                    reason = 'High margin - consider reducing price to increase volume';
+                    confidence = 50;
+                }
+
+                if (suggestedPrice !== product.current_price) {
+                    try {
+                        await db.runAsync(`
+                            INSERT INTO price_optimization 
+                            (product_id, current_price, suggested_price, confidence, reason)
+                            VALUES (?, ?, ?, ?, ?)
+                        `, [
+                            product.id,
+                            product.current_price,
+                            Math.round(suggestedPrice * 100) / 100,
+                            confidence,
+                            reason
+                        ]);
+                    } catch (insertError) {
+                        console.log('Error inserting price optimization:', insertError.message);
+                    }
+
+                    suggestions.push({
+                        product_id: product.id,
+                        product_name: product.name,
+                        current_price: product.current_price,
+                        suggested_price: suggestedPrice,
+                        reason,
+                        confidence
+                    });
+                }
             }
+
+            return suggestions;
+        } catch (error) {
+            console.error('Error in optimizePrices:', error);
+            return [];
         }
-        
-        return suggestions;
     }
 
     // Employee Performance Analytics
@@ -411,7 +452,7 @@ class BIService {
             GROUP BY u.id, u.username, u.full_name, u.role
             ORDER BY total_sales DESC
         `, [startDate || '1970-01-01', endDate || '2099-12-31']);
-        
+
         return performance;
     }
 
@@ -419,7 +460,7 @@ class BIService {
     async getBusinessHealth() {
         const today = DateTime.now().toISODate();
         const thirtyDaysAgo = DateTime.now().minus({ days: 30 }).toISODate();
-        
+
         // Calculate key metrics
         const metrics = await db.getAsync(`
             SELECT 
@@ -444,24 +485,24 @@ class BIService {
                     SELECT COUNT(*) FROM products WHERE quantity <= min_stock
                 ) as low_stock_count
         `, [thirtyDaysAgo, today, today, thirtyDaysAgo, today, thirtyDaysAgo, today]);
-        
+
         // Calculate growth rates
         const previousPeriod = await db.getAsync(`
             SELECT SUM(total) as revenue
             FROM sales 
             WHERE DATE(created_at) BETWEEN DATE(?, '-30 days') AND DATE(?)
         `, [thirtyDaysAgo, thirtyDaysAgo]);
-        
-        const growthRate = previousPeriod.revenue ? 
+
+        const growthRate = previousPeriod.revenue ?
             ((metrics.revenue_30d - previousPeriod.revenue) / previousPeriod.revenue) * 100 : 0;
-        
+
         // Health score (0-100)
         const healthScore = this.calculateHealthScore({
             ...metrics,
             growthRate,
             previousRevenue: previousPeriod.revenue
         });
-        
+
         return {
             metrics: {
                 ...metrics,
@@ -475,46 +516,46 @@ class BIService {
 
     calculateHealthScore(metrics) {
         let score = 0;
-        
+
         // Revenue health (40 points)
         if (metrics.revenue_30d > 10000) score += 40;
         else if (metrics.revenue_30d > 5000) score += 30;
         else if (metrics.revenue_30d > 1000) score += 20;
         else score += 10;
-        
+
         // Growth (30 points)
         if (metrics.growthRate > 20) score += 30;
         else if (metrics.growthRate > 10) score += 25;
         else if (metrics.growthRate > 0) score += 20;
         else if (metrics.growthRate > -10) score += 10;
         else score += 0;
-        
+
         // Inventory health (30 points)
         const inventoryScore = 30 - (metrics.low_stock_count * 2);
         score += Math.max(0, Math.min(30, inventoryScore));
-        
+
         return score;
     }
 
     generateRecommendations(metrics, growthRate) {
         const recommendations = [];
-        
+
         if (growthRate < 0) {
             recommendations.push('Sales are declining - consider running promotions');
         }
-        
+
         if (metrics.low_stock_count > 5) {
             recommendations.push(`${metrics.low_stock_count} products are low on stock - reorder soon`);
         }
-        
+
         if (metrics.active_customers_30d < 10) {
             recommendations.push('Low customer engagement - implement loyalty program');
         }
-        
+
         if (metrics.avg_transaction_30d < 20) {
             recommendations.push('Low average transaction value - consider upselling strategies');
         }
-        
+
         return recommendations;
     }
 }
